@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
+#include <ncurses.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -14,26 +15,40 @@
 #include <time.h>
 #include <unistd.h>
 #include "common.h"
-#include <ncurses.h>
 #include "metrics.h"
 #include "ui.h"
 #include "worker.h"
 
-#define DEFAULT_PARSERS 2
+#define DEFAULT_PARSERS 4
+#define MIN_PARSERS 1
+#define MAX_PARSERS 16
 
 typedef struct {
     pid_t pid;
     int pipe_read_fd;
     char filepath[256];
     bool finished;
-    int restarts;
 } WorkerSlot;
 
 static volatile sig_atomic_t main_stop = 0;
+static volatile sig_atomic_t sigchld_received = 0;
 
 static void handle_main_signal(int sig) {
     (void)sig;
     main_stop = 1;
+}
+
+static void handle_sigchld(int sig) {
+    (void)sig;
+    sigchld_received = 1;
+}
+
+static void print_usage(const char *prog) {
+    fprintf(stderr,
+            "Uso: %s [-m lote|vivo] [-t N] archivo1 [archivo2 ...]\n"
+            "  -m <lote|vivo>  Modo de ejecución (por defecto: lote)\n"
+            "  -t <1..16>      Hilos parseadores por archivo (por defecto: %d)\n",
+            prog, DEFAULT_PARSERS);
 }
 
 static void write_pipe_msg(int fd, int idx, PipeMsgType type, const char *detail) {
@@ -73,6 +88,7 @@ static pid_t spawn_worker(WorkerSlot *slot, int idx, RunMode mode, int num_parse
         close(pfd[0]);
         signal(SIGINT, SIG_DFL);
         signal(SIGTERM, SIG_DFL);
+        signal(SIGCHLD, SIG_DFL);
 
         write_pipe_msg(pfd[1], idx, MSG_STARTED, slot->filepath);
 
@@ -137,6 +153,50 @@ static void drain_worker_pipes(WorkerSlot *slots, int count, char *last_event, s
     }
 }
 
+static void reap_workers(WorkerSlot *slots, int count, SharedMemoryData *shm,
+                         char *last_event, size_t ev_cap) {
+    int status = 0;
+    pid_t exited_pid;
+    while ((exited_pid = waitpid(-1, &status, WNOHANG)) > 0) {
+        for (int i = 0; i < count; i++) {
+            if (slots[i].pid == exited_pid) {
+                drain_worker_pipes(&slots[i], 1, last_event, ev_cap);
+                if (slots[i].pipe_read_fd >= 0) {
+                    close(slots[i].pipe_read_fd);
+                    slots[i].pipe_read_fd = -1;
+                }
+                bool signaled = WIFSIGNALED(status);
+                bool abnormal = signaled || (WIFEXITED(status) && WEXITSTATUS(status) != 0);
+
+                while (sem_wait(&shm->mutex) != 0) {
+                    if (errno != EINTR) {
+                        break;
+                    }
+                }
+                shm->workers[i].active = false;
+                shm->workers[i].crashed = abnormal;
+                sem_post(&shm->mutex);
+
+                slots[i].finished = true;
+                if (signaled) {
+                    snprintf(last_event, ev_cap,
+                             "[W%d PID:%d] CAIDA: Trabajador muerto por señal %d",
+                             i, (int)exited_pid, WTERMSIG(status));
+                } else if (abnormal) {
+                    snprintf(last_event, ev_cap,
+                             "[W%d PID:%d] ERROR: Trabajador finalizó con código %d",
+                             i, (int)exited_pid, WEXITSTATUS(status));
+                } else {
+                    snprintf(last_event, ev_cap,
+                             "[W%d PID:%d] FIN: Trabajador completado",
+                             i, (int)exited_pid);
+                }
+                break;
+            }
+        }
+    }
+}
+
 static void reset_all_metrics(SharedMemoryData *shm, const WorkerSlot *slots, int count) {
     if (!shm) {
         return;
@@ -159,20 +219,41 @@ int main(int argc, char *argv[]) {
     int file_count = 0;
 
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--vivo") == 0) {
+        if (strcmp(argv[i], "-m") == 0 && i + 1 < argc) {
+            const char *m = argv[++i];
+            if (strcmp(m, "lote") == 0) {
+                mode = MODE_LOTE;
+            } else if (strcmp(m, "vivo") == 0) {
+                mode = MODE_VIVO;
+            } else {
+                fprintf(stderr, "Modo inválido: %s (use 'lote' o 'vivo')\n", m);
+                print_usage(argv[0]);
+                return EXIT_FAILURE;
+            }
+        } else if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--vivo") == 0) {
             mode = MODE_VIVO;
         } else if (strcmp(argv[i], "-l") == 0 || strcmp(argv[i], "--lote") == 0) {
             mode = MODE_LOTE;
         } else if ((strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "--threads") == 0) && i + 1 < argc) {
             int val = atoi(argv[++i]);
-            if (val > 0 && val <= 64) {
-                num_parsers = val;
+            if (val < MIN_PARSERS || val > MAX_PARSERS) {
+                fprintf(stderr, "Número de hilos inválido: %d (rango permitido: %d..%d)\n",
+                        val, MIN_PARSERS, MAX_PARSERS);
+                return EXIT_FAILURE;
             }
+            num_parsers = val;
+        } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            print_usage(argv[0]);
+            return EXIT_SUCCESS;
         } else if (argv[i][0] != '-') {
             if (file_count < MAX_FILES) {
                 snprintf(files[file_count], sizeof(files[file_count]), "%s", argv[i]);
                 file_count++;
             }
+        } else {
+            fprintf(stderr, "Opción desconocida: %s\n", argv[i]);
+            print_usage(argv[0]);
+            return EXIT_FAILURE;
         }
     }
 
@@ -189,7 +270,7 @@ int main(int argc, char *argv[]) {
     }
 
     if (file_count == 0) {
-        fprintf(stderr, "Uso: %s [-v|--vivo | -l|--lote] [-t hilos] <archivo.log> [archivo2.log ...]\n", argv[0]);
+        print_usage(argv[0]);
         return EXIT_FAILURE;
     }
 
@@ -199,6 +280,13 @@ int main(int argc, char *argv[]) {
     sigemptyset(&sa.sa_mask);
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
+
+    struct sigaction sa_chld;
+    memset(&sa_chld, 0, sizeof(sa_chld));
+    sa_chld.sa_handler = handle_sigchld;
+    sigemptyset(&sa_chld.sa_mask);
+    sa_chld.sa_flags = SA_NOCLDSTOP;
+    sigaction(SIGCHLD, &sa_chld, NULL);
 
     shm_unlink(SHM_NAME);
     int shm_fd = shm_open(SHM_NAME, O_CREAT | O_EXCL | O_RDWR, 0666);
@@ -237,45 +325,36 @@ int main(int argc, char *argv[]) {
     ui_init();
 
     bool paused = false;
+    bool batch_announced = false;
     char last_event[256] = "Iniciando procesos trabajadores...";
 
     while (!main_stop) {
         drain_worker_pipes(slots, file_count, last_event, sizeof(last_event));
 
-        int status = 0;
-        pid_t exited_pid;
-        while ((exited_pid = waitpid(-1, &status, WNOHANG)) > 0) {
-            for (int i = 0; i < file_count; i++) {
-                if (slots[i].pid == exited_pid) {
-                    if (slots[i].pipe_read_fd >= 0) {
-                        close(slots[i].pipe_read_fd);
-                        slots[i].pipe_read_fd = -1;
-                    }
-                    bool abnormal = WIFSIGNALED(status) || (WIFEXITED(status) && WEXITSTATUS(status) != 0);
-                    while (sem_wait(&shm->mutex) != 0) {
-                        if (errno != EINTR) {
-                            break;
-                        }
-                    }
-                    shm->workers[i].active = false;
-                    shm->workers[i].crashed = abnormal;
-                    sem_post(&shm->mutex);
+        if (sigchld_received) {
+            sigchld_received = 0;
+            reap_workers(slots, file_count, shm, last_event, sizeof(last_event));
+        } else {
+            reap_workers(slots, file_count, shm, last_event, sizeof(last_event));
+        }
 
-                    if (abnormal && mode == MODE_VIVO && !main_stop && slots[i].restarts < 5) {
-                        slots[i].restarts++;
-                        snprintf(last_event, sizeof(last_event),
-                                 "Worker %d cayó (PID %d); reintento #%d...",
-                                 i, (int)exited_pid, slots[i].restarts);
-                        spawn_worker(&slots[i], i, mode, num_parsers, shm);
-                    } else {
-                        slots[i].finished = true;
-                        snprintf(last_event, sizeof(last_event),
-                                 "Worker %d (PID %d) %s",
-                                 i, (int)exited_pid, abnormal ? "finalizó con error" : "terminó");
-                    }
+        if (mode == MODE_LOTE && !batch_announced) {
+            bool all_done = true;
+            for (int i = 0; i < file_count; i++) {
+                if (!slots[i].finished) {
+                    all_done = false;
                     break;
                 }
             }
+            if (all_done) {
+                batch_announced = true;
+                snprintf(last_event, sizeof(last_event),
+                         "Análisis en lote completado. Pulsa [e] para CSV o [q] para salir");
+            }
+        }
+
+        if (!paused) {
+            ui_render(shm, mode, paused, last_event);
         }
 
         int ch = ui_poll_key();
@@ -286,6 +365,7 @@ int main(int argc, char *argv[]) {
                 paused = !paused;
                 snprintf(last_event, sizeof(last_event),
                          paused ? "Vista pausada" : "Vista reanudada");
+                ui_render(shm, mode, paused, last_event);
             } else if (ch == 'e' || ch == 'E') {
                 const char *csv_name = "logpulse_metrics.csv";
                 if (metrics_export_csv(shm, csv_name) == 0) {
@@ -293,34 +373,15 @@ int main(int argc, char *argv[]) {
                 } else {
                     snprintf(last_event, sizeof(last_event), "Error al exportar %s", csv_name);
                 }
+                ui_render(shm, mode, paused, last_event);
             } else if (ch == 'r' || ch == 'R') {
                 reset_all_metrics(shm, slots, file_count);
                 snprintf(last_event, sizeof(last_event), "Métricas reiniciadas");
+                ui_render(shm, mode, paused, last_event);
+            } else if (ch == KEY_RESIZE) {
+                ui_render(shm, mode, paused, last_event);
             }
         }
-
-        if (!paused) {
-            ui_render(shm, mode, paused, last_event);
-        }
-
-        if (mode == MODE_LOTE) {
-            bool all_done = true;
-            for (int i = 0; i < file_count; i++) {
-                if (!slots[i].finished) {
-                    all_done = false;
-                    break;
-                }
-            }
-            if (all_done) {
-                ui_render(shm, mode, paused, "Análisis en lote completado. Pulsa [q] o espera 2s...");
-                struct timespec wait_end = {2, 0};
-                nanosleep(&wait_end, NULL);
-                break;
-            }
-        }
-
-        struct timespec tick = {0, 150000000L}; /* 150 ms */
-        nanosleep(&tick, NULL);
     }
 
     ui_cleanup();
@@ -331,7 +392,7 @@ int main(int argc, char *argv[]) {
         }
     }
     for (int i = 0; i < file_count; i++) {
-        if (slots[i].pid > 0) {
+        if (slots[i].pid > 0 && !slots[i].finished) {
             waitpid(slots[i].pid, NULL, 0);
         }
         if (slots[i].pipe_read_fd >= 0) {

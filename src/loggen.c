@@ -19,11 +19,11 @@ static void handle_sigint(int sig) {
 
 static void print_usage(const char *prog) {
     fprintf(stderr,
-            "Uso: %s [-o archivo] [-n lineas] [-r tasa_por_seg] [--rotar [cada_n_lineas]]\n"
+            "Uso: %s [-o archivo] [-n lineas] [-r tasa_por_seg] [--rotar [cada_n_lineas]] [archivo]\n"
             "  -o <archivo>         Archivo de log de salida (por defecto: access_test.log)\n"
             "  -n <lineas>          Cantidad de lineas a generar (0 = infinito, por defecto: 1000)\n"
             "  -r <tasa_por_seg>    Lineas por segundo (0 = sin pausa, por defecto: 0)\n"
-            "  --rotar [n]          Rota el archivo cada n lineas (por defecto: 50000)\n",
+            "  --rotar [n]          Rota el archivo cada n lineas (por defecto: 500 en vivo, 50000 en lote)\n",
             prog);
 }
 
@@ -77,6 +77,7 @@ int main(int argc, char **argv) {
     uint64_t target_lines = 1000;
     double rate = 0.0;
     bool rotate_enabled = false;
+    bool rotate_custom = false;
     uint64_t rotate_every = 50000;
 
     for (int i = 1; i < argc; i++) {
@@ -93,17 +94,24 @@ int main(int argc, char **argv) {
                 unsigned long long val = strtoull(argv[i + 1], &endptr, 10);
                 if (endptr != argv[i + 1] && *endptr == '\0' && val > 0) {
                     rotate_every = (uint64_t)val;
+                    rotate_custom = true;
                     i++;
                 }
             }
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             print_usage(argv[0]);
             return 0;
+        } else if (argv[i][0] != '-') {
+            out_path = argv[i];
         } else {
             fprintf(stderr, "Argumento desconocido: %s\n", argv[i]);
             print_usage(argv[0]);
             return 1;
         }
+    }
+
+    if (rotate_enabled && !rotate_custom && rate > 0.0) {
+        rotate_every = 500;
     }
 
     struct sigaction sa;
@@ -124,12 +132,19 @@ int main(int argc, char **argv) {
 
     const char *ips[] = {
         "192.168.1.10", "10.0.0.25", "172.16.4.8", "203.0.113.42",
-        "198.51.100.7", "192.168.1.55", "10.0.1.102", "45.33.32.156"
+        "198.51.100.7", "192.168.1.55", "10.0.1.102", "45.33.32.156",
+        "192.168.10.24", "10.0.2.15", "172.16.8.99", "198.51.100.88"
     };
     const char *methods[] = {"GET", "POST", "PUT", "DELETE"};
     const char *urls[] = {
         "/", "/index.html", "/api/v1/items", "/api/v1/users",
-        "/login", "/static/app.js", "/reports/summary", "/health"
+        "/login", "/static/app.js", "/reports/summary", "/health",
+        "/api/notas", "/api/export/pdf", "/api/search", "/admin/audit"
+    };
+    const double url_base_ms[] = {
+        15.0, 25.0, 80.0, 110.0,
+        95.0, 10.0, 420.0, 5.0,
+        140.0, 680.0, 310.0, 530.0
     };
     const char *queries[] = {
         "", "?page=1&limit=20", "?sort=desc", "?debug=true&token=xyz", "?filter=active"
@@ -172,7 +187,8 @@ int main(int argc, char **argv) {
         int roll = rand() % 100;
         const char *ip = ips[(size_t)rand() % n_ips];
         const char *method = methods[(size_t)rand() % n_methods];
-        const char *url = urls[(size_t)rand() % n_urls];
+        size_t url_idx = (size_t)rand() % n_urls;
+        const char *url = urls[url_idx];
         const char *query = queries[(size_t)rand() % n_queries];
         int status = statuses[(size_t)rand() % n_statuses];
         uint64_t bytes = (status == 204 || status == 304) ? 0 : (uint64_t)(128 + rand() % 65536);
@@ -188,7 +204,8 @@ int main(int argc, char **argv) {
                     ip, ts_buf, method, url, query, status, (unsigned long long)bytes, ref, ua);
         } else {
             /* ~80% de líneas válidas con tiempo de respuesta en segundos al final */
-            double resp_time = 0.002 + ((double)(rand() % 1500) / 1000.0);
+            double jitter_ms = (double)(rand() % 120);
+            double resp_time = (url_base_ms[url_idx] + jitter_ms) / 1000.0;
             fprintf(fp, "%s - - [%s] \"%s %s%s HTTP/1.1\" %d %llu \"%s\" \"%s\" %.4f\n",
                     ip, ts_buf, method, url, query, status, (unsigned long long)bytes, ref, ua, resp_time);
         }

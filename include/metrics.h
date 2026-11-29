@@ -10,6 +10,7 @@
 typedef struct {
     char key[MAX_URL_LEN];
     uint64_t count;
+    uint64_t timed_count;
     double total_time;
 } StatItem;
 
@@ -27,6 +28,7 @@ typedef struct {
     uint64_t status_4xx;
     uint64_t status_5xx;
     double elapsed_seconds;
+    uint64_t vm_rss_kb;
 
     StatItem ips[MAX_TRACKED_ITEMS];
     int ip_count;
@@ -41,11 +43,14 @@ typedef struct {
     WorkerMetrics workers[MAX_FILES];
 } SharedMemoryData;
 
-#endif
-
 void metrics_shm_init(SharedMemoryData *shm, int num_workers);
 void metrics_shm_destroy(SharedMemoryData *shm);
 void metrics_worker_reset(WorkerMetrics *wm, pid_t pid, const char *filename, bool active);
 void metrics_record_entry(WorkerMetrics *wm, const LogEntry *entry);
+void metrics_merge_worker(WorkerMetrics *dst, const WorkerMetrics *src);
 int metrics_top_items(const StatItem *items, int count, StatItem *out_top, int max_top);
+int metrics_top_slowest_urls(const StatItem *items, int count, StatItem *out_top, int max_top);
 int metrics_export_csv(const SharedMemoryData *shm, const char *csv_path);
+uint64_t metrics_read_vm_rss_kb(void);
+
+#endif
