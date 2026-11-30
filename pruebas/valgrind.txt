@@ -1,0 +1,13 @@
+vg_14992.txt:==14992==     in use at exit: 75,863 bytes in 400 blocks
+vg_14992.txt:==14992== 9 bytes in 1 blocks are possibly lost in loss record 8 of 89
+vg_14992.txt:==14992== 24 bytes in 1 blocks are possibly lost in loss record 30 of 89
+vg_14992.txt:==14992== 168 bytes in 1 blocks are possibly lost in loss record 60 of 89
+vg_14992.txt:==14992== LEAK SUMMARY:
+vg_14992.txt:==14992==    definitely lost: 0 bytes in 0 blocks
+vg_14992.txt:==14992==    indirectly lost: 0 bytes in 0 blocks
+vg_14992.txt:==14992==      possibly lost: 201 bytes in 3 blocks
+vg_14992.txt:==14992==    still reachable: 75,662 bytes in 397 blocks
+vg_14992.txt:==14992== ERROR SUMMARY: 3 errors from 3 contexts (suppressed: 0 from 0)
+vg_14998.txt:==14998==     in use at exit: 0 bytes in 0 blocks
+vg_14998.txt:==14998== All heap blocks were freed -- no leaks are possible
+vg_14998.txt:==14998== ERROR SUMMARY: 0 errors from 0 contexts (suppressed: 0 from 0)
