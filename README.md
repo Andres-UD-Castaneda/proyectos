@@ -5,6 +5,9 @@ Docente: Msc. Ing. Óscar Gabriel Espejo Mojica. Lenguaje: C11 con API POSIX sob
 
 ## Integrantes
 - Abner Santiago Chimbi Delgado 20241578004
+- Andres Felipe Castaneda Chaparro 20231578150
+- Fabian Mateo Rodriguez Hernandez 20231578075 
+- Juan David Delgado Maldonado 20232578132
 
 ## Compilar
 En Ubuntu 22.04/24.04 o Debian 12:
