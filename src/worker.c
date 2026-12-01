@@ -449,9 +449,8 @@ int run_worker_process(const WorkerConfig *cfg) {
     if (st.st_size > 0) {
         if (cfg->mode == MODE_LOTE) {
             read_range_mmap(fd, 0, (size_t)st.st_size, buf, carry, &carry_len);
-        } else {
-            read_range_fd(fd, 0, (size_t)st.st_size, buf, carry, &carry_len);
         }
+        /* Modo vivo: NO se lee lo que ya existe, solo lo que se escriba despues */
         offset = st.st_size;
     }
 
