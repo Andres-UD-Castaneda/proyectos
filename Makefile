@@ -7,12 +7,15 @@ OBJ_LP = $(SRC_LP:.c=.o)
 
 .PHONY: all clean run gen
 
-all: logpulse loggen
+all: logpulse loggen iobench
 
 logpulse: $(OBJ_LP)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
 loggen: src/loggen.c
+	$(CC) $(CFLAGS) -o $@ $^
+
+iobench: src/iobench.c
 	$(CC) $(CFLAGS) -o $@ $^
 
 %.o: %.c
@@ -25,4 +28,4 @@ run: logpulse
 	./logpulse -m lote -t 4 access_test.log
 
 clean:
-	rm -f src/*.o logpulse loggen *.log *.csv
+	rm -f src/*.o logpulse loggen iobench *.log *.csv
