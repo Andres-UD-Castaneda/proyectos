@@ -4,4 +4,4 @@
 LOG=${1:-access_test.log}
 REPS=${2:-5}
 mkdir -p pruebas
-./iobench "$LOG" "$REPS" | tee pruebas/nmap_vs_read.txt
+./iobench "$LOG" "$REPS" | tee pruebas/mmap_vs_read.txt

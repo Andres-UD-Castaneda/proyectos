@@ -1,0 +1,4 @@
+ThreadSanitizer (-fsanitize=thread), 2026-12-01
+Compilacion: gcc -Wall -Wextra -std=c11 -pthread -g -fsanitize=thread
+Modo lote (-t 4, 200000 lineas): 0 advertencias
+Modo vivo con rotacion (-t 4, 3000 lineas, --rotar 1000): 0 advertencias
