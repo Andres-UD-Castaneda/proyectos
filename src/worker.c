@@ -1,6 +1,7 @@
 #define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 
+#include <stdatomic.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <libgen.h>
@@ -22,7 +23,7 @@
 #include "parser.h"
 #include "worker.h"
 
-static volatile sig_atomic_t worker_stop = 0;
+static atomic_int worker_stop = 0;
 static int sig_pipe_fds[2] = {-1, -1};
 
 static void handle_worker_signal(int sig) {
