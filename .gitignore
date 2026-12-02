@@ -3,3 +3,5 @@ logpulse
 loggen
 *.log
 *.csv
+iobench
+lp_tsan
